@@ -1,77 +1,66 @@
-package shodan-idb
+// Package shodanidb exposes the Shodan InternetDB API as a kit Domain driver.
+// A multi-domain host (ant) enables it with a single blank import:
+//
+//	import _ "github.com/tamnd/shodan-idb-cli/shodan-idb"
+//
+// The same Domain also builds the standalone shodan binary (see cli/root.go),
+// so the binary and a host share one source of truth.
+package shodanidb
 
 import (
 	"context"
-	"net/url"
+	"fmt"
+	"net"
 	"strings"
 
 	"github.com/tamnd/any-cli/kit"
 	"github.com/tamnd/any-cli/kit/errs"
 )
 
-// domain.go exposes shodan-idb as a kit Domain: a driver that a multi-domain
-// host (ant) enables with a single blank import,
-//
-//	import _ "github.com/tamnd/shodan-idb-cli/shodan-idb"
-//
-// exactly as a database/sql program enables a driver with `import _
-// "github.com/lib/pq"`. The init below registers it; the host then dereferences
-// shodan-idb:// URIs by routing to the operations Register installs. The same
-// Domain also builds the standalone shodan-idb binary (see cli.NewApp), so the
-// binary and a host share one source of truth.
-//
-// This is the scaffold's starting point: one resource type, "page", served by a
-// resolver op and a list op. Add your real types here as you model the site.
 func init() { kit.Register(Domain{}) }
 
-// Domain is the shodan-idb driver. It carries no state; the per-run client is
-// built by the factory Register hands kit.
+// Domain is the shodan-idb driver.
 type Domain struct{}
 
-// Info describes the scheme, the hostnames a pasted link is matched against, and
-// the identity reused for the binary's help and version.
+// Info describes the scheme, the hostnames a pasted link is matched against,
+// and the identity reused for the binary's help and version.
 func (Domain) Info() kit.DomainInfo {
 	return kit.DomainInfo{
-		Scheme: "shodan-idb",
+		Scheme: "shodan",
 		Hosts:  []string{Host},
 		Identity: kit.Identity{
-			Binary: "shodan-idb",
+			Binary: "shodan",
 			Short:  "Shodan InternetDB — open port and vuln data for any IP",
-			Long: `Shodan InternetDB — open port and vuln data for any IP
-
-shodan-idb reads public shodan-idb data over plain HTTPS, shapes it into
-clean records, and prints output that pipes into the rest of your tools. No API
-key, nothing to run alongside it.`,
+			Long: `shodan fetches open ports, hostnames, tags, CPEs, and known CVEs
+for any IP address from the Shodan InternetDB API. No API key required.`,
 			Site: Host,
 			Repo: "https://github.com/tamnd/shodan-idb-cli",
 		},
 	}
 }
 
-// Register installs the client factory and every operation onto app. A resolver
-// op (Single) names its own record type and answers `ant get`; a List op
-// enumerates a parent resource's members and answers `ant ls`.
+// Register installs the client factory and every operation onto app.
 func (Domain) Register(app *kit.App) {
 	app.SetClient(newClient)
 
-	// Resolver op: one record per id, the home of `shodan-idb page` and
-	// `ant get shodan-idb://page/<id>`.
-	kit.Handle(app, kit.OpMeta{Name: "page", Group: "read", Single: true,
-		Summary: "Fetch a page by path or URL", URIType: "page", Resolver: true,
-		Args: []kit.Arg{{Name: "ref", Help: "page path or URL"}}}, getPage)
+	kit.Handle(app, kit.OpMeta{
+		Name:    "lookup",
+		Group:   "read",
+		Single:  true,
+		Summary: "Fetch IP intelligence for a single IP address",
+	}, lookupOp)
 
-	// List op: members of a page, the home of `shodan-idb links` and `ant ls`.
-	// It emits page stubs, so every listed member is itself an addressable
-	// shodan-idb://page/ URI a host can follow.
-	kit.Handle(app, kit.OpMeta{Name: "links", Group: "read", List: true,
-		Summary: "List the pages a page links to", URIType: "page",
-		Args: []kit.Arg{{Name: "ref", Help: "page path or URL"}}}, listLinks)
+	kit.Handle(app, kit.OpMeta{
+		Name:    "batch",
+		Group:   "read",
+		List:    true,
+		Summary: "Fetch IP intelligence for multiple IP addresses",
+	}, batchOp)
 }
 
-// newClient builds the client from the host-resolved config, so a host and the
-// standalone binary pace and identify themselves the same way.
+// newClient builds the client from host-resolved config.
 func newClient(_ context.Context, cfg kit.Config) (any, error) {
-	c := NewClient()
+	c := DefaultConfig()
 	if cfg.UserAgent != "" {
 		c.UserAgent = cfg.UserAgent
 	}
@@ -82,92 +71,82 @@ func newClient(_ context.Context, cfg kit.Config) (any, error) {
 		c.Retries = cfg.Retries
 	}
 	if cfg.Timeout > 0 {
-		c.HTTP.Timeout = cfg.Timeout
+		c.Timeout = cfg.Timeout
 	}
-	return c, nil
+	return NewClient(c), nil
 }
 
 // --- inputs ---
-//
-// Each handler takes a typed input struct. kit fills the fields from the tags:
-// kit:"arg" is a positional argument, kit:"flag,inherit" binds the framework's
-// shared flag of the same name, and kit:"inject" receives the client newClient
-// builds.
 
-type pageRef struct {
-	Ref    string  `kit:"arg" help:"page path or URL"`
+type lookupInput struct {
+	IP     string  `kit:"flag,inherit" help:"IP address to look up"`
 	Client *Client `kit:"inject"`
 }
 
-type listRef struct {
-	Ref    string  `kit:"arg" help:"page path or URL"`
-	Limit  int     `kit:"flag,inherit" help:"max results"`
+type batchInput struct {
+	IPs    string  `kit:"flag,inherit" help:"comma-separated IP addresses e.g. \"8.8.8.8,1.1.1.1\""`
 	Client *Client `kit:"inject"`
 }
 
 // --- handlers ---
 
-func getPage(ctx context.Context, in pageRef, emit func(*Page) error) error {
-	p, err := in.Client.GetPage(ctx, pagePath(in.Ref))
+func lookupOp(ctx context.Context, in lookupInput, emit func(*IPInfo) error) error {
+	info, err := in.Client.Lookup(ctx, in.IP)
 	if err != nil {
-		return mapErr(err)
+		return err
 	}
-	return emit(p)
+	return emit(info)
 }
 
-func listLinks(ctx context.Context, in listRef, emit func(*Page) error) error {
-	pages, err := in.Client.PageLinks(ctx, pagePath(in.Ref), in.Limit)
-	if err != nil {
-		return mapErr(err)
+func batchOp(ctx context.Context, in batchInput, emit func(*IPInfo) error) error {
+	ips := parseIPs(in.IPs)
+	if len(ips) == 0 {
+		return errs.Usage("--ips must contain at least one IP address")
 	}
-	for _, p := range pages {
-		if err := emit(p); err != nil {
+	results, err := in.Client.Batch(ctx, ips)
+	if err != nil {
+		return err
+	}
+	for i := range results {
+		if err := emit(&results[i]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// --- Resolver: the URI-native string functions, pure and network-free ---
+// parseIPs splits a comma-separated IP string, trimming spaces.
+func parseIPs(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		ip := strings.TrimSpace(part)
+		if ip != "" {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
 
-// Classify turns any accepted input — a bare path or a full shodan-idb.com URL —
-// into the canonical (type, id), so `ant resolve` and `ant url` touch no network.
+// --- Resolver ---
+
+// Classify validates an IP address input and returns type "ip" and the IP as id.
 func (Domain) Classify(input string) (uriType, id string, err error) {
-	id = pagePath(input)
-	if id == "" {
-		return "", "", errs.Usage("unrecognized shodan-idb reference: %q", input)
-	}
-	return "page", id, nil
-}
-
-// Locate is the inverse: the live https URL for a (type, id).
-func (Domain) Locate(uriType, id string) (string, error) {
-	if uriType != "page" {
-		return "", errs.Usage("shodan-idb has no resource type %q", uriType)
-	}
-	return BaseURL + "/" + strings.Trim(id, "/"), nil
-}
-
-// --- helpers ---
-
-// pagePath turns any accepted input into the canonical page id: the path of a
-// full URL on this host, or a bare path with its slashes trimmed.
-func pagePath(input string) string {
 	input = strings.TrimSpace(input)
-	if u, err := url.Parse(input); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
-		return strings.Trim(u.Path, "/")
+	if input == "" {
+		return "", "", errs.Usage("empty shodan reference")
 	}
-	return strings.Trim(input, "/")
+	if net.ParseIP(input) == nil {
+		return "", "", errs.Usage("not a valid IP address: %q", input)
+	}
+	return "ip", input, nil
 }
 
-// mapErr converts a library error into the kit error kind that carries the right
-// exit code, so a host renders the same outcomes the standalone binary does. As
-// you add sentinel errors to the library, map them here, for example:
-//
-//	case errors.Is(err, ErrNotFound):
-//		return errs.NotFound("%s", err.Error())
-//	case errors.Is(err, ErrRateLimited):
-//		return errs.RateLimited("%s", err.Error())
-func mapErr(err error) error {
-	return err
+// Locate returns the live https URL for a (type, id).
+func (Domain) Locate(uriType, id string) (string, error) {
+	switch uriType {
+	case "ip":
+		return fmt.Sprintf("https://internetdb.shodan.io/%s", id), nil
+	default:
+		return "", errs.Usage("shodan has no resource type %q", uriType)
+	}
 }

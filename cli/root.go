@@ -1,10 +1,10 @@
-// Package cli assembles the shodan-idb command tree from the shodan-idb
+// Package cli assembles the shodan command tree from the shodan-idb
 // domain on top of the any-cli/kit framework.
 package cli
 
 import (
 	"github.com/tamnd/any-cli/kit"
-	"github.com/tamnd/shodan-idb-cli/shodan-idb"
+	shodanidb "github.com/tamnd/shodan-idb-cli/shodan-idb"
 )
 
 // Build metadata, set via -ldflags at release time.
@@ -24,11 +24,11 @@ var (
 // appears here automatically. Reach for app.AddCommand only for a verb that does
 // not fit the emit-records shape, the way version does below.
 func NewApp() *kit.App {
-	id := shodan-idb.Domain{}.Info().Identity
+	id := shodanidb.Domain{}.Info().Identity
 	id.Version = Version
 
 	app := kit.New(id)
-	(shodan-idb.Domain{}).Register(app)
+	(shodanidb.Domain{}).Register(app)
 	app.AddCommand(newVersionCmd())
 	return app
 }

@@ -17,7 +17,7 @@ before:
 
 builds:
   - id: shodan-idb
-    binary: shodan-idb
+    binary: shodan
     main: ./cmd/shodan-idb
     env:
       - CGO_ENABLED=0
