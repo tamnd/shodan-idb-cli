@@ -1,0 +1,10 @@
+title       = "shodan-idb"
+baseURL     = "https://shodan-idb-cli.tamnd.com/"
+description = "Shodan InternetDB — open port and vuln data for any IP"
+contentDir  = "content"
+outputDir   = "public"
+theme       = "tago-doks"
+syntaxHighlight = "true"
+
+[params]
+github = "https://github.com/tamnd/shodan-idb-cli"
